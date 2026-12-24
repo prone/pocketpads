@@ -897,7 +897,7 @@ class AndroidPadLights(PadLights):
 
 class BleMidi:
     """Bluetooth controllers in. start() begins a search; .devices names what is connected; what they play
-    lands in the same queue as USB controllers' events. Needs the system's dbus Python module and BlueZ."""
+    lands in the same queue as USB controllers' events. Needs BlueZ, and the system's dbus Python module or jeepney (see sysbus.py)."""
     SEARCH_SECONDS = 12
 
     def __init__(self, events, log=lambda msg: None):
@@ -920,7 +920,10 @@ class BleMidi:
 
     def start(self):
         try:
-            import dbus
+            try:
+                import dbus
+            except ImportError:
+                import sysbus as dbus      # the same calls without the module (see there)
             self.dbus = dbus
             self._bus()
         except Exception as e:             # no dbus module, no BlueZ, Bluetooth switched off in the system

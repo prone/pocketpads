@@ -693,17 +693,25 @@ footer { max-width: 78rem; margin: 0 auto; padding: 2rem 1.5rem 3rem; border-top
   </article>
 
   <article class="tut" id="m-install">
-    <div class="tut-head"><div class="tut-num">I</div><div><h3>Installing and updating</h3><p>For a TrimUI Smart Pro running KNULLI. Full notes are in the <a href="https://github.com/prone/pocketpads#readme">README</a>.</p></div></div>
+    <div class="tut-head"><div class="tut-num">I</div><div><h3>Installing and updating</h3><p>For a TrimUI Smart Pro running KNULLI, and for a TrimUI Brick Pro on its own system. Full notes are in the <a href="https://github.com/prone/pocketpads#readme">README</a>.</p></div></div>
     <div class="tut-body solo">
       <div>
-        <h4>Installing</h4>
+        <h4>Installing on a Smart Pro (KNULLI)</h4>
         <ol class="steps">
           <li>Copy the <code>pocketpads</code> folder to <code>/userdata/roms/ports/pocketpads/</code>.</li>
           <li>Copy <code>pocketpads/PocketPads.sh</code> to <code>/userdata/roms/ports/PocketPads.sh</code>.</li>
           <li>PocketPads needs NumPy, which KNULLI does not include. Put a build of NumPy for the handheld's Python in <code>/userdata/roms/ports/pocketpads/_vendor/</code>.</li>
           <li>Refresh the game list. PocketPads appears under Ports.</li>
         </ol>
-        <h4>Updating</h4>
+        <h4>Installing on a Brick Pro (beta)</h4>
+        <ol class="steps">
+          <li>Download <a href="https://github.com/prone/pocketpads/releases/download/v0.5/PocketPads-0.5-trimui-brick-pro.zip">the Brick Pro version</a> and unzip it. There is nothing to flash, and NumPy is included.</li>
+          <li>Copy the whole <code>PocketPads</code> folder into the <code>Apps</code> folder on the SD card.</li>
+          <li>Open the Apps screen. If PocketPads is not there, restart the handheld.</li>
+          <li>For a Bluetooth controller, switch Bluetooth on in the TrimUI settings before you open PocketPads.</li>
+        </ol>
+        <p>Your own sounds go in <code>Apps/PocketPads/data/samples/</code>. When you update, keep the <code>data</code> folder: your projects and sounds are in it.</p>
+        <h4>Updating on a Smart Pro</h4>
         <ol class="steps">
           <li>Quit PocketPads on the handheld.</li>
           <li>Copy the new files from inside the <code>pocketpads</code> folder over the old ones (the <code>.py</code> files and the <code>art</code> folder). Do not replace the whole folder: <code>projects</code>, <code>samples</code> and <code>_vendor</code> live in it and an update never needs to touch them.</li>

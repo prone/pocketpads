@@ -1,12 +1,12 @@
 # PocketPads
 
-A 64-pad sample sequencer and sampler (four banks of sixteen pads) for Linux handhelds, built for the TrimUI Smart Pro running [KNULLI](https://knulli.org). Put sounds on pads, tap out a beat, chop a recording, and build it into patterns, all from the gamepad.
+A 64-pad sample sequencer and sampler (four banks of sixteen pads) for Linux handhelds, built for the TrimUI Smart Pro running [KNULLI](https://knulli.org), and also running on the TrimUI Brick Pro without any custom firmware. Put sounds on pads, tap out a beat, chop a recording, and build it into patterns, all from the gamepad.
 
 ![PocketPads artwork: a pixel-art drum sampler](pocketpads/art/pocketpads.png)
 
 ![The PLAY page: sixteen pads and the selected pad's waveform](site/img/play.png)
 
-**Status: early (version 0.5).** It has been tested on exactly one device, a TrimUI Smart Pro on KNULLI Scarab. Expect rough edges, and expect project files to change format.
+**Status: early (version 0.5).** The handheld versions have been tested on two devices: a TrimUI Smart Pro on KNULLI Scarab, which has had most of the use, and a TrimUI Brick Pro on its own system (beta). Expect rough edges, and expect project files to change format.
 
 ## Features
 
@@ -37,6 +37,12 @@ A 64-pad sample sequencer and sampler (four banks of sixteen pads) for Linux han
 
 The manual is in [`site/`](site/index.html): an overview page, and a [full guide](site/guide.html) with tutorials, how to manage projects and sounds, and a reference for every setting.
 
+## New: TrimUI Brick Pro (beta)
+
+- **Runs on the Brick Pro's own system.** Copy one folder to the SD card and it is on the Apps screen: nothing to flash, and Python and NumPy are included. See [`trimui/`](trimui/README.md).
+- **A layout for squarer screens.** On 4:3 screens every page uses the full height: larger pads, taller rows on BEAT, more rows in lists.
+- Empty steps on the BEAT page are lighter, on every handheld.
+
 ## What's new in 0.5
 
 - **Bluetooth MIDI.** Bluetooth controllers connect by themselves when PocketPads starts, with nothing to pair in the system menu. A BLUETOOTH MIDI row on the PROJ page searches again.
@@ -66,6 +72,10 @@ The manual is in [`site/`](site/index.html): an overview page, and a [full guide
 
 More sounds are optional: see [`packs/`](packs/README.md) for what there is and how to add it.
 
+## Install on a TrimUI Brick Pro (its own system)
+
+Download `PocketPads-0.5-trimui-brick-pro.zip` from the [releases page](https://github.com/prone/pocketpads/releases/tag/v0.5), unzip it, and copy the `PocketPads` folder into `Apps` on the SD card. It then shows on the Apps screen. This is a beta: [`trimui/`](trimui/README.md) says what has been checked, and how to use Bluetooth controllers and your own sounds.
+
 ## Run on a computer
 
 ```
@@ -90,7 +100,7 @@ Environment variables:
 
 ## Other devices
 
-No other handheld than the Smart Pro has been tried under Linux (for Android, the iPad, the Mac and Windows, see "Other versions" below). The parts most likely to need changes elsewhere are the recording device and the mixer settings applied before recording (`start_record` in `main.py`), the controller button mapping (`PAD_BUTTONS`), and the 1280x720 layout, which scales but was only designed for 16:9. Reports and patches for other handhelds are welcome.
+No other handheld than the Smart Pro and the Brick Pro has been tried under Linux (for Android, the iPad, the Mac and Windows, see "Other versions" below). The parts most likely to need changes elsewhere are the recording device and the mixer settings applied before recording (`start_record` in `main.py`), the controller button mapping (`PAD_BUTTONS`), and the layouts, which scale but were only designed for 16:9 and 4:3 screens. Reports and patches for other handhelds are welcome.
 
 ## Working with GrainBrick
 
@@ -107,15 +117,16 @@ No other handheld than the Smart Pro has been tried under Linux (for Android, th
 | `pocketpads/styles.py` | The style starters: their sounds, patterns (written as text) and songs |
 | `pocketpads/art/` | The artwork and the script that draws it |
 | `pocketpads/tests/` | Engine tests |
+| `trimui/` | The build for TrimUI's own system, tried on the Brick Pro |
 | `packs/` | Optional sounds, and the script that makes the generated ones |
 | `site/` | The manual |
 
 ## Tests
 
-The tests cover the engine and need only NumPy, except `midi`, which runs the whole app without a screen and also needs pygame:
+The tests cover the engine and need only NumPy, except `midi`, which runs the whole app without a screen and also needs pygame (`sysbus` needs jeepney):
 
 ```
-for t in engine effects sampler robustness styles midi new touch tablet apple; do python pocketpads/tests/test_$t.py pocketpads; done
+for t in engine effects sampler robustness styles midi new touch tall tablet apple sysbus; do python pocketpads/tests/test_$t.py pocketpads; done
 ```
 
 Each prints a line ending in `OK` when it passes.

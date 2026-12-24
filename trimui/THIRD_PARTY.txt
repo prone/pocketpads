@@ -1,0 +1,11 @@
+PocketPads is MIT licensed (LICENSE). This folder also holds unchanged copies of these, under their own licences:
+
+Python 3.11.18     PSF licence      python/lib/python3.11/LICENSE.txt
+                   built by https://github.com/astral-sh/python-build-standalone (release 20261215)
+pygame 2.6.1       LGPL 2.1         source: https://github.com/pygame/pygame/tree/2.6.1
+                   packages/pygame.libs holds the libraries that come with it; its copy of SDL2 is left out
+NumPy 1.26.4       BSD 3-clause     packages/numpy-1.26.4.dist-info/LICENSE.txt
+                   packages/numpy.libs holds the libraries that come with it
+jeepney 0.9.0      MIT              packages/jeepney-0.9.0.dist-info/licenses
+
+pygame and the libraries are separate files, so you can put your own versions in their place.

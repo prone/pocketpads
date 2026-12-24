@@ -1226,11 +1226,28 @@ class Engine:
             raise RuntimeError("SDL audio init failed: %s" % sdl.SDL_GetError().decode())
         want, have = Spec(), Spec()
         want.freq, want.format, want.channels, want.samples = SR, 0x8010, 2, BLOCK
-        dev = sdl.SDL_OpenAudioDevice(None, 0, ctypes.byref(want), ctypes.byref(have), 0)
+        dev, direct = 0, os.environ.get("PP_ALSA_DIRECT")
+        if direct:
+            # TrimUI's own system: straight to the sound chip (trimui/asound.conf). Its shared mixer takes 43 ms of
+            # sound at a time, more than we queue, so it leaves gaps. The menu may hold the chip for a moment after it closes.
+            os.environ["AUDIODEV"] = direct
+            for _ in range(15):
+                dev = sdl.SDL_OpenAudioDevice(None, 0, ctypes.byref(want), ctypes.byref(have), 0)
+                if dev:
+                    break
+                time.sleep(0.1)
+            self.audio_route = "direct" if dev else "shared mixer (%s)" % sdl.SDL_GetError().decode("utf-8", "replace")
+            if not dev:                             # in use: share it, with enough queued to cover the mixer's steps
+                del os.environ["AUDIODEV"]
+                self.queue_blocks = max(self.queue_blocks, 8)
+        if not dev:
+            dev = sdl.SDL_OpenAudioDevice(None, 0, ctypes.byref(want), ctypes.byref(have), 0)
         if not dev:
             raise RuntimeError("no audio device: %s" % sdl.SDL_GetError().decode())
         sdl.SDL_PauseAudioDevice(dev, 0)
         self.sdl, self.dev = sdl, dev
+
+    audio_route = ""                    # how the sound leaves, where there is a choice; for the log
 
     def _run(self):
         target = BLOCK * 4 * self.queue_blocks

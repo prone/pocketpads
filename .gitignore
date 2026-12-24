@@ -13,3 +13,6 @@ pocketpads/_vendor/
 
 # iPad build: downloaded template and build output
 ios/.build/
+
+# TrimUI build: downloads and output
+trimui/.build/

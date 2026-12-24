@@ -113,6 +113,11 @@ class AndroidRecorder:
         self.java.recordStop()
 
 
+TALL_FROM, TALL_MAX = 420, 480          # page heights (the width is 640) that get the tall layout, see lay_out
+TALL_HELP = 50                          # height of the button help on BEAT there; 30 on every other page
+STEP_A, STEP_B = mix(PANEL, LINE, 0.4), mix(PANEL, LINE, 0.1)     # empty steps: by turns, four and four
+
+
 class App(Tablet):
     PAGE_NAMES = PAGES
     STRETCH_LIMIT = STRETCH_MAX_SECONDS
@@ -198,6 +203,7 @@ class App(Tablet):
         self.exit_code = 0
         self.script = self.load_script()
         self.script_wait = 0
+        self.remote_at = 0.0            # when remote.txt is next looked for (see run_script)
 
         os.makedirs(PROJECTS, exist_ok=True)
         os.makedirs(SAMPLES, exist_ok=True)
@@ -249,6 +255,8 @@ class App(Tablet):
         gc.disable()
         self.eng.start_audio(enable=not os.environ.get("PP_NOAUDIO"))
         self.logline("audio: %s" % ("ok" if self.eng.dev is not None else "off (%s)" % getattr(self.eng, "audio_error", "not asked for")))
+        if self.eng.audio_route:
+            self.logline("audio route: " + self.eng.audio_route)
         if self.eng.audio_error:
             self.logline("audio error: " + self.eng.audio_error)
             self.say("NO AUDIO: " + self.eng.audio_error, 6)
@@ -264,8 +272,18 @@ class App(Tablet):
         self.ox = left + (w - 640 * self.u) / 2
         self.oy = top + (h - 360 * self.u) / 2
         self.LH, self.dlg_dy = 360.0, 0             # the page's height in its own units; see tablet.py
+        self.tall, self.ex = False, 0               # ex: how much taller than 360 the page is, shared out by the pages
+        self.fitted = {}                            # which font a piece of text fits in (see fit_font)
         if self.tablet:
             self.tablet_lay_out(left, top, w, h)
+        elif not self.touch_ui and h / self.u >= TALL_FROM:
+            # A squarer screen (the TrimUI Brick Pro's is 4:3): use the height a wide one does not have. The bar is
+            # at the top, the button help at the bottom, and each page shares out what is between them.
+            self.tall = True
+            self.LH = min(TALL_MAX, h / self.u)
+            self.oy = top + (h - self.LH * self.u) / 2
+            self.ex = self.LH - 360
+            self.dlg_dy = self.ex / 2
         self.fonts = {k: pygame.font.Font(None, max(8, int(s * self.u)))
                       for k, s in (("t", 11), ("s", 13), ("h", 16), ("m", 17), ("l", 26), ("xl", 40))}
         self.cache = {}
@@ -314,19 +332,20 @@ class App(Tablet):
     def splash(self, status):
         """Title screen shown while the kit and project load."""
         self.screen.fill(BG)
+        d = self.dlg_dy if self.tall else 0
         try:
             art = pygame.image.load(os.path.join(APP_DIR, "art", "pocketpads.png"))
             h = int(210 * self.u)
             w = int(art.get_width() * h / art.get_height())
             art = pygame.transform.scale(art, (w, h))          # nearest-neighbour keeps the pixels crisp
-            self.screen.blit(art, (int(self.ox + 320 * self.u - w / 2), int(self.oy + 28 * self.u)))
-            pygame.draw.rect(self.screen, LINE, (int(self.ox + 320 * self.u - w / 2) - 2, int(self.oy + 28 * self.u) - 2,
+            self.screen.blit(art, (int(self.ox + 320 * self.u - w / 2), int(self.oy + (28 + d) * self.u)))
+            pygame.draw.rect(self.screen, LINE, (int(self.ox + 320 * self.u - w / 2) - 2, int(self.oy + (28 + d) * self.u) - 2,
                                                  w + 4, h + 4), max(2, self.S(1)), self.S(4))
         except (pygame.error, OSError) as e:
             self.logline("splash art missing: %s" % e)
-        self.text("PocketPads", 320, 272, "xl", TEXT, "c")
-        self.text("VERSION %s" % VERSION, 320, 302, "m", ORANGE, "c")
-        self.text(status, 320, 332, "s", DIM, "c")
+        self.text("PocketPads", 320, 272 + d, "xl", TEXT, "c")
+        self.text("VERSION %s" % VERSION, 320, 302 + d, "m", ORANGE, "c")
+        self.text(status, 320, 332 + d, "s", DIM, "c")
         self.present()
 
     # ------------------------------------------------------------ input
@@ -529,6 +548,8 @@ class App(Tablet):
                 self.touches[finger] = name
                 self.button(name, True)
             return
+        if self.tall and self.modal() and not (self.browser or self.picker or self.knobs):
+            ly -= self.dlg_dy                       # dialogs are centred; lists fill the height (see describe_over)
         name = self.touch_page(finger, lx, ly)
         if name:
             self.touches[finger] = name
@@ -585,10 +606,10 @@ class App(Tablet):
                 self.tap_button("A")
             return None
         if self.browser or self.picker:
-            if not inside(60, 34, 520, 296):
+            if not inside(60, 34, 520, 296 + self.ex):
                 return self.tap_button("B")
             box = self.browser or self.picker
-            n = self.touch_list(box["items"], box["idx"], ly)
+            n = self.touch_list(box["items"], box["idx"], ly, self.list_rows())
             if n is not None:
                 if n == box["idx"]:
                     self.tap_button("A")            # a second tap on the chosen row takes it
@@ -625,7 +646,8 @@ class App(Tablet):
         page = PAGES[self.page]
         first = self.base()
         if page == "PLAY":
-            c, r = int((lx - 8) // 75), int((ly - 34) // 75)
+            pw, ph, _ = self.play_geom()
+            c, r = int((lx - 8) // pw), int((ly - 34) // ph)
             if lx >= 8 and ly >= 34 and c < 4 and r < 4:
                 i = first + (3 - r) * 4 + c
                 name = "touch%s" % finger           # a button of its own, so letting go ends a held or repeating pad
@@ -633,25 +655,26 @@ class App(Tablet):
                 self.hit(i, name)
                 return name
         elif page == "BEAT":
-            r = self._row_at(ly, 46, 17.8, BANK)
+            gx, gy, cw, rh = self.grid_geom()
+            r = self._row_at(ly, gy, rh, BANK)
             if r is None:
                 return None
             pat = e.patterns[e.cur_pat]
             self.flush_bake()
             self.sel = first + r
             self.follow_after = time.time() + self.FOLLOW_HOLD
-            if lx < 94:
+            if lx < gx - 2:
                 self.beat_name = True               # the pad's name: its row, with the sound shown
-            elif lx >= 96:
-                st = (self.cur_step // 16) * 16 + int((lx - 96) // 33.5)
+            elif lx >= gx:
+                st = (self.cur_step // 16) * 16 + min(15, int((lx - gx) // cw))
                 if st < pat["length"]:
                     self.beat_name = False
                     self.cur_step = st
                     self.tap_button("A")
         elif page == "SONG":
-            ys = {"SONG MODE": 36, "CHAIN": 62, "COPY PATTERN": 232, "CLEAR PATTERN": 254, "LENGTH": 276}
-            if 92 <= ly < 92 + 4 * 35 and lx >= 20:
-                i = int((ly - 92) // 35) * 16 + int((lx - 20) // 37.6)
+            ys, rh, line = self.song_geom()
+            if 92 <= ly < 92 + 4 * line and lx >= 20:
+                i = int((ly - 92) // line) * 16 + int((lx - 20) // 37.6)
                 if i < min(SONG_SLOTS, len(e.song) + 1) and int((lx - 20) // 37.6) < 16:
                     was = (self.SONG_ROWS[self.song_row], self.song_cur)
                     self.song_row, self.song_cur = self.SONG_ROWS.index("CHAIN"), i
@@ -659,36 +682,37 @@ class App(Tablet):
                         self.tap_button("A")        # the slot again: its next pattern; the + adds one
                 return None
             for i, name in enumerate(self.SONG_ROWS):
-                if ys[name] <= ly < ys[name] + 22:
+                if ys[name] <= ly < ys[name] + rh:
                     if i == self.song_row:
                         self.tap_button("A")
                     self.song_row = i
         elif page == "SOUND":
-            if ly < 146:
+            _, y0, pitch, shown = self.sound_geom()
+            if ly < y0:
                 if self.sound_row == 0:
                     self.tap_button("A")
                 self.sound_row = 0
                 return None
             rows = self.SOUND_ROWS[1:]
-            top = max(0, min(self.sound_row - 1 - 4, len(rows) - 9))
-            n = self._row_at(ly, 146, 20.5, 9)
+            top = max(0, min(self.sound_row - 1 - shown // 2, len(rows) - shown))
+            n = self._row_at(ly, y0, pitch, shown)
             if n is not None:
                 if top + n + 1 == self.sound_row:
                     self.touch_value(lx, 350, 264)
                 self.sound_row = top + n + 1
         elif page == "FX":
-            if lx < 330:
+            if lx < (292 if self.tall else 330):
                 for i, name in enumerate(self.FX_ROWS):
-                    y = 36 + i * 26 + (8 if name in self.STICK_ROWS else 0)
-                    if y <= ly < y + 26:
+                    y, pitch = self.fx_y(i, name)
+                    if y <= ly < y + pitch:
                         if i == self.fx_row:
-                            self.touch_value(lx, 8, 318)
+                            self.touch_value(lx, 8, 278 if self.tall else 318)
                         self.fx_row = i
         elif page == "PROJ":
             if lx < 410:
-                shown = 13
+                pitch, shown = self.proj_geom()
                 top = max(0, min(self.proj_row - shown // 2, len(self.PROJ_ROWS) - shown))
-                n = self._row_at(ly, 34, 22.6, min(shown, len(self.PROJ_ROWS) - top))
+                n = self._row_at(ly, 34, pitch, min(shown, len(self.PROJ_ROWS) - top))
                 if n is not None:
                     if top + n == self.proj_row:
                         self.touch_value(lx, 8, 398)
@@ -1331,7 +1355,7 @@ class App(Tablet):
                 "LENGTH": "%d steps  (pattern %s, %d bar%s%s)" % (pat["length"], PAT_NAMES[e.cur_pat], pat["length"] // 16,
                                                                 "" if pat["length"] // 16 == 1 else "s",
                                                                 " + %d step%s" % (pat["length"] % 16, "" if pat["length"] % 16 == 1 else "s") if pat["length"] % 16 else "")}
-        ys = {"SONG MODE": 36, "CHAIN": 62, "COPY PATTERN": 232, "CLEAR PATTERN": 254, "LENGTH": 276}
+        ys, _, line = self.song_geom()
         for i, name in enumerate(self.SONG_ROWS):
             y, on = ys[name], i == self.song_row
             self.box(8, y, 624, 22, PANEL if on else None, ORANGE if on else None, 4, 2)
@@ -1341,17 +1365,17 @@ class App(Tablet):
         chain_on = self.SONG_ROWS[self.song_row] == "CHAIN"
         for i in range(min(SONG_SLOTS, len(song) + 1)):
             r, c = divmod(i, 16)
-            x, y = 20 + c * 37.6, 92 + r * 35
+            x, y, h = 20 + c * 37.6, 92 + r * line, line - 5
             if i < len(song):
                 playing = e.playing and e.song_on and e.song_slot == i
-                self.box(x, y, 34, 30, TEAL if playing else PANEL, LINE, 4)
-                self.text(PAT_NAMES[song[i]], x + 17, y + 13, "l", DARK if playing else TEXT, "c")
-                self.text(str(i + 1), x + 17, y + 25, "s", DARK if playing else DIM, "c")
+                self.box(x, y, 34, h, TEAL if playing else PANEL, LINE, 4)
+                self.text(PAT_NAMES[song[i]], x + 17, y + h / 2 - 2, "l", DARK if playing else TEXT, "c")
+                self.text(str(i + 1), x + 17, y + h - (7 if self.tall else 5), "s", DARK if playing else DIM, "c")
             else:
-                self.box(x, y, 34, 30, None, LINE, 4)
-                self.text("+", x + 17, y + 15, "l", DIM, "c")
+                self.box(x, y, 34, h, None, LINE, 4)
+                self.text("+", x + 17, y + h / 2, "l", DIM, "c")
             if chain_on and i == self.song_cur:
-                self.box(x - 1.5, y - 1.5, 37, 33, None, ORANGE, 5, 2)
+                self.box(x - 1.5, y - 1.5, 37, h + 3, None, ORANGE, 5, 2)
         if chain_on:
             self.hints("left right move   A next pattern / add   Y previous   X repeat slot   B remove   SELECT+L1 R1 pattern")
         elif self.SONG_ROWS[self.song_row] == "LENGTH":
@@ -1958,11 +1982,18 @@ class App(Tablet):
             cmd = ["cp", fake, path]
         else:
             # This sound chip needs the first mic boost on and these gains, or capture fails.
-            for ctl, val in (("ADCL Input MIC1 Boost", "on"), ("MIC1 gain volume", "31"), ("ADC volume", "160,160")):
-                try:
-                    subprocess.run(["amixer", "-c", "0", "sset", ctl, val], capture_output=True, timeout=3)
-                except (OSError, subprocess.SubprocessError):
-                    pass
+            # The TrimUI Brick Pro names them differently (as reported by a GrainBrick user; not tried by us yet).
+            for controls in ((("ADCL Input MIC1 Boost", "on"), ("MIC1 gain volume", "31"), ("ADC volume", "160,160")),
+                             (("MIC1", "on"), ("MIC2", "on"), ("MIC1 volume", "31"), ("MIC2 volume", "31"),
+                              ("ADC1 volume", "160"), ("ADC2 volume", "160"))):
+                found = False
+                for ctl, val in controls:
+                    try:
+                        found |= subprocess.run(["amixer", "-c", "0", "sset", ctl, val], capture_output=True, timeout=3).returncode == 0
+                    except (OSError, subprocess.SubprocessError):
+                        pass
+                if found:
+                    break
             cmd = ["arecord", "-q", "-D", REC_DEVICE, "-f", "S16_LE", "-r", "48000", "-c", "1",
                    "-d", str(REC_SECONDS), path]
         try:
@@ -2552,6 +2583,12 @@ class App(Tablet):
 
         if self.touch_ui:
             self.draw_touch()
+        if self.tall:
+            self.area(0, 29, 640, self.LH - 29 - (TALL_HELP if PAGES[self.page] == "BEAT" else 30))
+            getattr(self, "draw_" + PAGES[self.page].lower())()
+            self.dy = self.dlg_dy
+            self.describe_over(toast_dy=self.LH - 32 - 300)     # messages cover the button help, not the page
+            return
         self.area(0, 29, 640, 301)
         getattr(self, "draw_" + PAGES[self.page].lower())()
         self.describe_over()
@@ -2559,25 +2596,30 @@ class App(Tablet):
     def describe_over(self, toast_dy=None):
         """What lies on top of the page: lists and dialogs, then the message strip (moved by toast_dy, if given)."""
         self.area(0, 0, 0, 0)                           # on top: lists, dialogs, messages (not clipped)
+        if self.tall:
+            self.dy = 0                                 # lists fill a tall screen; the dialogs after them are centred
+        rows = self.list_rows()
         if self.browser:
             self.draw_browser()
         if self.picker:
             pk = self.picker
-            self.box(60, 34, 520, 296, PANEL, ORANGE, 6, 2)
+            self.box(60, 34, 520, 296 + self.ex, PANEL, ORANGE, 6, 2)
             self.text(pk["title"], 74, 50, "m", ORANGE)
-            top = max(0, min(pk["idx"] - 6, len(pk["items"]) - 12))
-            for n, (label, _) in enumerate(pk["items"][top:top + 12]):
+            top = max(0, min(pk["idx"] - rows // 2, len(pk["items"]) - rows))
+            for n, (label, _) in enumerate(pk["items"][top:top + rows]):
                 y = 66 + n * 20
                 if top + n == pk["idx"]:
                     self.box(68, y, 504, 19, mix(PANEL, TEAL, 0.35), None, 3)
                 self.text(label[:56], 78, y + 10, "m", TEXT)
-            for n, (_, item) in enumerate(pk["items"][top:top + 12]):
+            for n, (_, item) in enumerate(pk["items"][top:top + rows]):
                 if item == self.previewing:
                     self.text("PLAYING", 564, 76 + n * 20, "s", ORANGE, "r")
             self.text(pk.get("hint") or "A import to pads %d-%d    X play / stop    B cancel" % (self.base() + 1, self.base() + BANK),
-                      320, 317, "h", mix(DIM, TEXT, 0.6), "c")
+                      320, 317 + self.ex, "h", mix(DIM, TEXT, 0.6), "c")
         if self.knobs:
             self.draw_knobs()
+        if self.tall:
+            self.dy = self.dlg_dy
         if self.live:
             lv = self.live
             pos = min(1.0, max(0.0, self.live_pos()))
@@ -2636,10 +2678,11 @@ class App(Tablet):
             self.text("A = YES     B = NO", 320, 198 if len(lines) > 1 else 192, "m", ORANGE, "c")
         if toast_dy is not None:
             self.dy = toast_dy
-        self.area(120, 300, 400, 24)                    # last: the message strip (see draw)
+        sh = 30 if self.tall else 24                    # tall screens: both lines of button help are under it
+        self.area(120, 300, 400, sh)                    # last: the message strip (see draw)
         if time.time() < self.toast_until:
-            self.box(120, 300, 400, 24, ORANGE, None, 4)
-            self.text(self.toast[:60], 320, 312, "m", DARK, "c")
+            self.box(120, 300, 400, sh, ORANGE, None, 4)
+            self.text(self.toast[:60], 320, 300 + sh / 2, "m", DARK, "c")
 
     def _dot(self, col):
         pygame.draw.circle(self.screen, col, self.R(520, 15, 0, 0).topleft, self.S(5))
@@ -2675,9 +2718,72 @@ class App(Tablet):
                 rows = [("    ".join(parts[:best]), 338), ("    ".join(parts[best:]), 353)]
             self.hint_rows[s] = rows
         if self.ops is not None:
+            if self.tall:
+                self.dy = self.LH - 360
             self.area(0, 330, 640, 30)
         for line, y in rows:
             self.text(line, 320, y, "h", mix(DIM, TEXT, 0.6), "c")
+
+    def tall_hints(self, main, *more):
+        """Button help on a tall screen: the buttons used most in larger type, the rest in lines under them."""
+        y = self.LH - TALL_HELP
+        self.area(0, y, 640, TALL_HELP)
+        self.text(main, 320, y + 9, "m", TEXT, "c")
+        for i, line in enumerate(more):
+            self.text(line, 320, y + 26 + i * 15, "h", mix(DIM, TEXT, 0.6), "c")
+
+    def fit_font(self, s, w, big, small):
+        """The larger of two fonts if the text fits in w with it, else the smaller one."""
+        key = (s, w, big, small)
+        f = self.fitted.get(key)
+        if f is None:
+            if len(self.fitted) > 600:
+                self.fitted.clear()
+            f = self.fitted[key] = big if self.fonts[big].size(s)[0] <= w * self.u else small
+        return f
+
+    # Where things are on each page, for drawing and for touch alike. With no extra height (ex = 0) these are the
+    # measurements of a wide screen.
+    def list_rows(self):
+        """How many rows a list on top of the page shows."""
+        return 12 + int(self.ex // 20)
+
+    def play_geom(self):
+        """PLAY: from one pad to the next across and down, and the left of the panel beside them."""
+        return (88, 75 + self.ex / 4.0, 366) if self.tall else (75, 75, 318)
+
+    def song_geom(self):
+        """SONG: the rows' heights by name, the height of a row, and from one line of the chain to the next."""
+        line, row = 35 + self.ex / 6.0, 22 + self.ex / 15.0
+        y = 92 + 4 * line
+        return {"SONG MODE": 36, "CHAIN": 62, "COPY PATTERN": y, "CLEAR PATTERN": y + row, "LENGTH": y + 2 * row}, row, line
+
+    def sound_geom(self):
+        """SOUND: the height of the waveform, the top of the rows, from one row to the next, and how many show."""
+        if not self.tall:
+            return 80, 146, 20.5, 9
+        wave = 80 + self.ex * 0.2
+        room = self.LH - 32 - (wave + 66)
+        n = int(room // 22)
+        return wave, wave + 66, room / n, n
+
+    def fx_y(self, i, name):
+        """FX: the top of a row, and from one row to the next."""
+        pitch = 26 + self.ex * 0.09
+        return 36 + i * pitch + (8 if name in self.STICK_ROWS else 0), pitch
+
+    def proj_geom(self):
+        """PROJ: from one row to the next, and how many show."""
+        if not self.tall:
+            return 22.6, 13
+        n = min(len(self.PROJ_ROWS), int((self.LH - 66) // 22.6))
+        return min(26, (self.LH - 66) / n), n
+
+    def grid_geom(self):
+        """The step grid on BEAT: its left, its top, a step's width and a row's height."""
+        if self.tall:
+            return 104, 47, 33.25, (self.LH - TALL_HELP - 47) / 16.0
+        return 96, 46, 33.5, 17.8
 
     def bank_marker(self, x, y, small=False):
         """Four squares showing which bank of pads is on screen."""
@@ -2693,40 +2799,44 @@ class App(Tablet):
         now = time.time()
         drum = 0 if "l2" in self.held else (8 if "r2" in self.held else None)
         first = self.base()
+        pw, ph, px = self.play_geom()
+        bw, bh = pw - 4, ph - 4
         for i, p in enumerate(self.bank_pads(), first):
             r, c = divmod(i - first, 4)
-            x, y = 8 + c * 75, 34 + (3 - r) * 75        # pad 1 bottom left, pad 16 top right, as on pad controllers
-            self.area(x, y, 71, 71)                     # an area per pad: a hit redraws one pad, not sixteen
+            x, y = 8 + c * pw, 34 + (3 - r) * ph        # pad 1 bottom left, pad 16 top right, as on pad controllers
+            self.area(x, y, bw, bh)                     # an area per pad: a hit redraws one pad, not sixteen
             glow = round(min(1.0, max(0.0, 1.0 - (now - e.pad_flash[i]) / 0.18)) * 3) / 3.0   # four steps; safe if the clock jumps
             base = PANEL if p.buf is not None else DARK
             fill = mix(base, TEAL, glow)
-            self.box(x, y, 71, 71, fill, ORANGE if i == self.sel else LINE, 6, 2 if i == self.sel else 1)
+            self.box(x, y, bw, bh, fill, ORANGE if i == self.sel else LINE, 6, 2 if i == self.sel else 1)
             col = DIM if (p.mute or p.buf is None) else TEXT
             self.text(str(i + 1), x + 8, y + 16, "l", col)
-            self.text(p.name[:9], x + 36, y + 56, "s", col, "c")
+            self.text(p.name[:9], x + bw / 2 + 0.5, y + bh - 15, self.fit_font(p.name[:9], bw - 6, "m", "s") if self.tall else "s", col, "c")
             if p.mute:
-                self.text("MUTE", x + 64, y + 13, "s", RED, "r")
+                self.text("MUTE", x + bw - 7, y + 13, "s", RED, "r")
             if drum is not None and drum <= i - first < drum + 8:
                 k = DRUM_KEYS[i - first - drum]
-                self.box(x + 22, y + 22, 28, 22, ORANGE, None, 4)
-                self.text(DRUM_GLYPH.get(k, k), x + 36, y + 33, "m", DARK, "c")
+                self.box(x + bw / 2 - 13.5, y + bh / 2 - 13.5, 28, 22, ORANGE, None, 4)
+                self.text(DRUM_GLYPH.get(k, k), x + bw / 2 + 0.5, y + bh / 2 - 2.5, "m", DARK, "c")
         p = e.pads[self.sel]
-        self.area(314, 29, 326, 163)                    # the selected pad: changes when the selection moves
-        self.box(318, 34, 314, 296, PANEL, LINE, 6)
-        self.text("PAD %d" % (self.sel + 1), 330, 52, "l", ORANGE)
+        wx = self.ex * 0.3                              # a tall screen: a taller waveform, and more air in the help
+        tx = px + 12
+        self.area(px - 4, 29, 644 - px, 163 + wx)                    # the selected pad: changes when the selection moves
+        self.box(px, 34, 632 - px, 296 + self.ex, PANEL, LINE, 6)
+        self.text("PAD %d" % (self.sel + 1), tx, 52, "l", ORANGE)
         self.text(p.name[:12], 540, 53, "m", TEXT, "r")
         self.bank_marker(552, 44)
-        self.wave(p, 330, 70, 290, 76, TEAL, trim=p.start > 0 or p.end < 1)
-        self.text("VOL %d" % round(p.vol * 100), 330, 162, "m", TEXT)
-        self.text("PITCH %+d" % p.pitch, 420, 162, "m", TEXT)
-        self.text("%.2fs" % p.seconds(), 620, 162, "m", DIM, "r")
+        self.wave(p, tx, 70, 620 - tx, 76 + wx, TEAL, trim=p.start > 0 or p.end < 1)
+        self.text("VOL %d" % round(p.vol * 100), tx, 162 + wx, "m", TEXT)
+        self.text("PITCH %+d" % p.pitch, tx + 90, 162 + wx, "m", TEXT)
+        self.text("%.2fs" % p.seconds(), 620, 162 + wx, "m", DIM, "r")
         if e.repeat_on:
-            self.box(330, 174, 118, 17, ORANGE, None, 3)
-            self.text("NOTE REPEAT %s" % RATES[e.repeat_div][0], 389, 183, "s", DARK, "c")
+            self.box(tx, 174 + wx, 118, 17, ORANGE, None, 3)
+            self.text("NOTE REPEAT %s" % RATES[e.repeat_div][0], tx + 59, 183 + wx, "s", DARK, "c")
         if p.choke:
-            self.text("CHOKE %d" % p.choke, 620, 183, "s", DIM, "r")
-        self.area(314, 192, 326, 138)                   # the help text: never changes
-        self.box(318, 34, 314, 296, PANEL, LINE, 6)
+            self.text("CHOKE %d" % p.choke, 620, 183 + wx, "s", DIM, "r")
+        self.area(px - 4, 192 + wx, 644 - px, 138 + self.ex - wx)                   # the help text: never changes
+        self.box(px, 34, 632 - px, 296 + self.ex, PANEL, LINE, 6)
         lines = ["A  play pad          B  mute pad",
                  "X  record on/off     Y  sound + samples",
                  "Hold L2 or R2: buttons play 8 pads each",
@@ -2736,7 +2846,7 @@ class App(Tablet):
                  "SELECT + X  note repeat on/off",
                  "SELECT + left right  repeat rate", "SELECT + Y  next bank of pads"]
         for i, s in enumerate(lines):
-            self.text(s, 330, 200 + i * 15, "h", mix(DIM, TEXT, 0.6))
+            self.text(s, tx, 200 + wx * 1.2 + i * (15 + self.ex * 0.06), "m" if self.tall else "h", mix(DIM, TEXT, 0.6))
         self.hints("SELECT + START  quit (saves the project)")
 
     def draw_beat(self):
@@ -2749,16 +2859,18 @@ class App(Tablet):
             # It stays there when the beat stops. Pressing something holds the view still for a moment (FOLLOW_HOLD).
             self.cur_step = min(length - 1, (e.step // 16) * 16 + self.cur_step % 16)
         view = (self.cur_step // 16) * 16
-        gx, gy, cw, rh = 96, 46, 33.5, 17.8
+        gx, gy, cw, rh = self.grid_geom()
+        tall = self.tall
+        small, name_font = ("h", "m") if tall else ("s", "s")
         any_solo = any(p.solo for p in e.pads)
-        self.text(PAT_NAMES[e.cur_pat], 8, 37, "s", DIM)
+        self.text(PAT_NAMES[e.cur_pat], 8, 37, small, DIM)
         cur_note = pat["notes"][self.sel][self.cur_step] if pat["steps"][self.sel][self.cur_step] else 0
         self.text("%s%d-%d of %d" % ("NOTE %+d    " % cur_note if cur_note else "", view + 1, min(length, view + 16), length),
-                  632, 37, "s", ORANGE if cur_note else DIM, "r")
+                  632, 37, small, ORANGE if cur_note else DIM, "r")
         for s in range(16):
             st = view + s
             if st % 4 == 0 and st < length:
-                self.text(str(st + 1), gx + s * cw + cw / 2, 37, "s", DIM, "c")
+                self.text(str(st + 1), gx + s * cw + cw / 2, 37, small, DIM, "c")
         if e.playing and view <= e.step < view + 16:
             self.box(gx + (e.step - view) * cw, gy - 1, cw - 2, rh * 16 + 1, mix(BG, TEAL, 0.22), None, 2)
         first = self.base()
@@ -2767,13 +2879,13 @@ class App(Tablet):
             y = gy + (i - first) * rh
             silent = p.mute or (any_solo and not p.solo) or p.buf is None
             if i == self.sel:
-                self.box(4, y, 88, rh - 2, PANEL, None, 2)
-            self.text("%02d %s" % (i + 1, p.name[:8]), 8, y + rh / 2 - 1, "s",
+                self.box(4, y, gx - 8, rh - 2, PANEL, None, 2)
+            self.text("%02d %s" % (i + 1, p.name[:8]), 8, y + rh / 2 - 1, name_font,
                       ORANGE if i == self.sel else (DIM if silent else TEXT))
             if p.solo:
-                self.text("S", 90, y + rh / 2 - 1, "s", TEAL, "r")
+                self.text("S", gx - 5, y + rh / 2 - 1, small, TEAL, "r")
             elif p.mute:
-                self.text("M", 90, y + rh / 2 - 1, "s", RED, "r")
+                self.text("M", gx - 5, y + rh / 2 - 1, small, RED, "r")
             for s in range(16):
                 st = view + s
                 x = gx + s * cw
@@ -2785,14 +2897,18 @@ class App(Tablet):
                     self.box(x + 2, y + 1, cw - 6, rh - 5, mix(col, BG, 0.6) if silent else col, None, 2)
                     note = pat["notes"][i][st]
                     if note:
-                        self.text("%+d" % note, x + cw / 2 - 1, y + rh / 2 - 1.5, "s", DARK, "c")
+                        self.text("%+d" % note, x + cw / 2 - 1, y + rh / 2 - 1.5, name_font, DARK, "c")
                 else:
-                    self.box(x + 2, y + 1, cw - 6, rh - 5, PANEL if (st // 4) % 2 == 0 else mix(PANEL, BG, 0.5),
-                             None, 2)
+                    self.box(x + 2, y + 1, cw - 6, rh - 5, STEP_A if (st // 4) % 2 == 0 else STEP_B, None, 2)
         if self.beat_name:
-            self.box(3, gy + (self.sel - first) * rh - 1, 90, rh, None, ORANGE, 3, 2)
+            self.box(3, gy + (self.sel - first) * rh - 1, gx - 6, rh, None, ORANGE, 3, 2)
             # The pad's sound, shown over the steps: under the row in the top half of the grid, above it in the bottom half.
             p, r = e.pads[self.sel], self.sel - first
+            if tall:                                # two rows high, so it hides as little of the beat as it can
+                self.beat_sound(p, gx, gy + (r + 1 if r < 8 else r - 2) * rh, 2 * rh - 2)
+                self.tall_hints("A new sound    B mute    X solo    right: back to the steps",
+                                "up down pad    SELECT+Y next 16 pads    SELECT+A clear track", "L stick tempo    R stick volume")
+                return
             py = gy + (r + 1) * rh + 3 if r < 8 else gy + r * rh - 85
             self.box(gx - 2, py, 538, 80, PANEL, ORANGE, 5, 2)
             self.text("PAD %d  %s" % (self.sel + 1, p.name[:20]), gx + 8, py + 13, "m", ORANGE)
@@ -2805,8 +2921,23 @@ class App(Tablet):
                        "B mute   X solo   L stick tempo   R stick volume   SELECT+A clear track")
             return
         self.box(gx + (self.cur_step - view) * cw, gy + (self.sel - first) * rh - 1, cw - 2, rh - 1, None, ORANGE, 3, 2)
+        if tall:
+            self.tall_hints("A step (hold: paint)    Y accent    B mute    X solo    L2 R2 jump",
+                            "SELECT+Y next 16 pads    SELECT+left right note    SELECT+A / X clear",
+                            "up down pad    left of step 1: sound    L stick tempo    R stick volume")
+            return
         self.hints("up down pad   SELECT+Y next 16 pads   A step (hold: paint)   Y accent   B mute   X solo   "
                    "L2 R2 jump   left of step 1: sound   sticks: tempo, volume   SELECT+left right note   SELECT+A / X clear")
+
+    def beat_sound(self, p, x, y, h):
+        """The chosen pad's sound on a tall BEAT page: its name and settings beside its waveform."""
+        self.box(x, y, 532, h, PANEL, ORANGE, 5, 2)
+        self.text("PAD %d  %s" % (self.sel + 1, p.name[:12]), x + 10, y + h * 0.3, "m", ORANGE)
+        if p.raw is None:
+            self.text("EMPTY  -  press A to pick a sound", x + 350, y + h / 2, "m", DIM, "c")
+            return
+        self.text("VOL %d   PITCH %+d   %.2fs" % (round(p.vol * 100), p.pitch, p.seconds()), x + 10, y + h * 0.72, "h", TEXT)
+        self.wave(p, x + 184, y + 5, 342, h - 10, TEAL, trim=p.start > 0 or p.end < 1)
 
     def draw_sound(self):
         e = self.eng
@@ -2814,13 +2945,14 @@ class App(Tablet):
         self.text("PAD %d" % (self.sel + 1), 10, 46, "l", ORANGE)
         self.text(p.name[:30], 90, 47, "m", TEXT)
         self.text("%.2fs" % p.seconds(), 630, 47, "m", DIM, "r")
-        self.wave(p, 8, 60, 624, 80, TEAL, trim=True)
+        wh, y0, pitch, shown = self.sound_geom()
+        self.wave(p, 8, 60, 624, wh, TEAL, trim=True)
         if self.sound_row == 0:
-            self.box(7, 59, 626, 82, None, ORANGE, 4, 2)
+            self.box(7, 59, 626, wh + 2, None, ORANGE, 4, 2)
         t = self.auditioning()
         if t is not None:
             f = p.end - (p.end - p.start) * t if p.rev else p.start + (p.end - p.start) * t
-            self.box(10 + f * 620 - 0.75, 62, 1.5, 76, TEXT, None, 0)
+            self.box(10 + f * 620 - 0.75, 62, 1.5, wh - 4, TEXT, None, 0)
             self.text("PLAYING", 560, 47, "s", ORANGE, "r")
         filt = "OFF" if not p.filt else ("LOW-PASS %d" % -p.filt if p.filt < 0 else "HIGH-PASS %d" % p.filt)
         vals = {"VOLUME": "%d" % round(p.vol * 100), "PITCH": "%+d semitones" % p.pitch, "FILTER": filt,
@@ -2847,11 +2979,11 @@ class App(Tablet):
                  "LO-FI RATE": p.down / (len(CRUSH_RATES) - 1.0),
                  "STRETCH": (p.stretch - STRETCH_MIN) / (STRETCH_MAX - STRETCH_MIN), "START": p.start, "END": p.end, "DELAY": p.dsend,
                  "REVERB": p.rsend, "FADE IN": p.fin / 2000.0, "FADE OUT": p.fout / 2000.0}
-        rows, shown = self.SOUND_ROWS[1:], 9
-        top = max(0, min(self.sound_row - 1 - 4, len(rows) - shown))
+        rows = self.SOUND_ROWS[1:]
+        top = max(0, min(self.sound_row - 1 - shown // 2, len(rows) - shown))
         for n, name in enumerate(rows[top:top + shown]):
             i = top + n + 1
-            y = 146 + n * 20.5
+            y = y0 + n * pitch
             on = i == self.sound_row
             self.box(8, y, 618, 19, PANEL if on else None, ORANGE if on else None, 4, 2)
             self.text(name, 20, y + 10, "m", ORANGE if on else DIM)
@@ -2863,8 +2995,8 @@ class App(Tablet):
                     self.box(350 + 264 * lo, y + 7, max(2, 264 * (hi - lo)), 6, TEAL, None, 3)
                 else:
                     self.box(350, y + 7, max(2, 264 * fracs[name]), 6, TEAL, None, 3)
-        self.box(630, 146, 3, shown * 20.5 - 2, DARK, None, 1)       # scroll position
-        self.box(630, 146 + (shown * 20.5 - 2) * top / len(rows), 3, (shown * 20.5 - 2) * shown / len(rows), DIM, None, 1)
+        self.box(630, y0, 3, shown * pitch - 2, DARK, None, 1)       # scroll position
+        self.box(630, y0 + (shown * pitch - 2) * top / len(rows), 3, (shown * pitch - 2) * shown / len(rows), DIM, None, 1)
         if self.sound_row == 0:
             self.hints("A or SELECT play / stop   left right move the start   down settings   X samples   L2 R2 pad   B back")
         else:
@@ -2877,29 +3009,34 @@ class App(Tablet):
                 "REPEAT RATE": RATES[e.repeat_div][0]}
         for row, axis in self.STICK_ROWS.items():
             vals[row] = self.stick_fx[axis]
+        tall, ex = self.tall, self.ex
+        lw = 278 if tall else 318                       # a tall screen: a narrower list, larger sticks and labels
+        small = "m" if tall else "s"
         for i, name in enumerate(self.FX_ROWS):
-            y = 36 + i * 26 + (8 if name in self.STICK_ROWS else 0)
+            y, pitch = self.fx_y(i, name)
             on = i == self.fx_row
-            self.box(8, y, 318, 24, PANEL if on else None, ORANGE if on else None, 4, 2)
-            self.text(name, 20, y + 12, "m", ORANGE if on else DIM)
-            self.text(vals[name], 316, y + 12, "m", TEXT, "r")
-        self.text("Sticks: pick the effect each direction plays.", 20, 316, "s", mix(DIM, TEXT, 0.6))
-        self.box(338, 34, 294, 296, PANEL, LINE, 6)
-        self.text("PERFORM", 350, 52, "l", ORANGE)
-        self.text("hold a button or push a stick", 622, 53, "s", DIM, "r")
-        spots = {"X": (348, 68), "Y": (488, 68), "A": (348, 102), "B": (488, 102)}
+            self.box(8, y, lw, pitch - 2, PANEL if on else None, ORANGE if on else None, 4, 2)
+            self.text(name, 20, y + pitch / 2 - 1, "m", ORANGE if on else DIM)
+            self.text(vals[name], lw - 2, y + pitch / 2 - 1, "m", TEXT, "r")
+        self.text("Sticks: pick the effect each direction plays.", 20, 316 + ex, "h" if tall else "s", mix(DIM, TEXT, 0.6))
+        px = lw + 20
+        self.box(px, 34, 632 - px, 296 + ex, PANEL, LINE, 6)
+        self.text("PERFORM", px + 12, 52, "l", ORANGE)
+        self.text("hold a button or push a stick", 622, 53, "h" if tall else "s", DIM, "r")
+        bw, bh = (622 - px - 10 - 6) / 2.0, 28 + ex * 0.1
+        spots = {"X": (px + 10, 68), "Y": (px + 16 + bw, 68), "A": (px + 10, 74 + bh), "B": (px + 16 + bw, 74 + bh)}
         for btn, (x, y) in spots.items():
             fx, label = self.PERFORM[btn]
             on = e.perf[fx]
-            self.box(x, y, 134, 28, ORANGE if on else DARK, None if on else LINE, 6)
-            self.text(btn, x + 16, y + 14, "m", DARK if on else ORANGE, "c")
-            self.text(label, x + 78, y + 14, "s", DARK if on else TEXT, "c")
+            self.box(x, y, bw, bh, ORANGE if on else DARK, None if on else LINE, 6)
+            self.text(btn, x + 16, y + bh / 2, "m", DARK if on else ORANGE, "c")
+            self.text(label, x + bw / 2 + 11, y + bh / 2, small, DARK if on else TEXT, "c")
         # the two sticks: a dot shows the push, the effect it is reaching for lights up
         live = PAGES[self.page] == "FX" and not self.modal()
         lv = self.stick_level
-        for title, cx, ax, ay in (("LEFT STICK", 412, "lx", "ly"), ("RIGHT STICK", 556, "rx", "ry")):
-            cy, r = 234, 30
-            self.text(title, cx, 152, "s", DIM, "c")
+        for title, cx, ax, ay in (("LEFT STICK", 382 if tall else 412, "lx", "ly"), ("RIGHT STICK", 548 if tall else 556, "rx", "ry")):
+            cy, r = 234 + ex * 0.6, 30 + ex * 0.05
+            self.text(title, cx, 152 + ex * 0.3, small, DIM, "c")
             self.box(cx - r, cy - r, r * 2, r * 2, DARK, LINE, r)
             self.box(cx - r, cy - 0.5, r * 2, 1, LINE, None, 0)
             self.box(cx - 0.5, cy - r, 1, r * 2, LINE, None, 0)
@@ -2912,14 +3049,15 @@ class App(Tablet):
                 labels = self.STICK_FX[name]
                 level = lv.get(name, 0.0)
                 busy = busy or bool(level)
+                lf = self.fit_font(max(labels, key=len), 38, "m", "s") if tall and labels else "s"
                 if len(labels) == 2:
-                    self.text(labels[0], lo_at[0], lo_at[1], "s", ORANGE if level < 0 else TEXT, lo_at[2])
-                    self.text(labels[1], hi_at[0], hi_at[1], "s", ORANGE if level > 0 else TEXT, hi_at[2])
+                    self.text(labels[0], lo_at[0], lo_at[1], lf, ORANGE if level < 0 else TEXT, lo_at[2])
+                    self.text(labels[1], hi_at[0], hi_at[1], lf, ORANGE if level > 0 else TEXT, hi_at[2])
                 elif labels:
-                    self.text(labels[0], hi_at[0], hi_at[1], "s", ORANGE if level else TEXT, hi_at[2])
-                    self.text(labels[0], lo_at[0], lo_at[1], "s", ORANGE if level else mix(DIM, TEXT, 0.4), lo_at[2])
+                    self.text(labels[0], hi_at[0], hi_at[1], lf, ORANGE if level else TEXT, hi_at[2])
+                    self.text(labels[0], lo_at[0], lo_at[1], lf, ORANGE if level else mix(DIM, TEXT, 0.4), lo_at[2])
             self.box(cx + x * (r - 6) - 6, cy + y * (r - 6) - 6, 12, 12, ORANGE if busy else DIM, None, 6)
-        self.text("Push further for more. Let go and it snaps back.", 485, 312, "s", mix(DIM, TEXT, 0.6), "c")
+        self.text("Push further for more. Let go and it snaps back.", (px + 632) / 2, 312 + ex, "h" if tall else "s", mix(DIM, TEXT, 0.6), "c")
         self.hints("up down choose   left right change   hold A B X Y or push the sticks to perform")
 
     def draw_proj(self):
@@ -2945,33 +3083,33 @@ class App(Tablet):
                                                            else "pattern %s x 4" % PAT_NAMES[e.cur_pat]),
                 "IMPORT CHOPS": "slices from a GrainBrick project",
                 "GRAINBRICK": "open it to sample, quit to return"}
-        shown = 13
+        pitch, shown = self.proj_geom()
         top = max(0, min(self.proj_row - shown // 2, len(self.PROJ_ROWS) - shown))
         if len(self.PROJ_ROWS) > shown:
-            self.box(411, 36, 3, shown * 22.6 - 4, DARK, None, 1)
-            self.box(411, 36 + (shown * 22.6 - 4) * top / len(self.PROJ_ROWS), 3,
-                     (shown * 22.6 - 4) * shown / len(self.PROJ_ROWS), DIM, None, 1)
+            self.box(411, 36, 3, shown * pitch - 4, DARK, None, 1)
+            self.box(411, 36 + (shown * pitch - 4) * top / len(self.PROJ_ROWS), 3,
+                     (shown * pitch - 4) * shown / len(self.PROJ_ROWS), DIM, None, 1)
         for i, name in enumerate(self.PROJ_ROWS):
             if not top <= i < top + shown:
                 continue
-            y = 34 + (i - top) * 22.6
+            y = 34 + (i - top) * pitch
             on = i == self.proj_row
             self.box(8, y, 398, 21, PANEL if on else None, ORANGE if on else None, 4, 2)
             self.text(name, 20, y + 10.5, "m", ORANGE if on else DIM)
             self.text(vals[name], 150, y + 10.5, "m", TEXT)
-        self.box(418, 38, 214, 275, PANEL, LINE, 6)
-        self.text("PocketPads %s" % VERSION, 622, 326, "s", DIM, "r")
+        self.box(418, 38, 214, 275 + self.ex, PANEL, LINE, 6)
+        self.text("PocketPads %s" % VERSION, 622, 326 + self.ex, "s", DIM, "r")
         info = ["GETTING SOUNDS IN", "", "RECORD MIC is at the top of", "this list.", "",
-                "To load a file: SOUND page,", "SAMPLE row, press A.", "Put WAV or MP3 files in", "Music/PocketPads" if ANDROID else "ports/pocketpads/samples/", "",
+                "To load a file: SOUND page,", "SAMPLE row, press A.", "Put WAV or MP3 files in", "Music/PocketPads" if ANDROID else os.environ.get("PP_SAMPLES_HINT", "ports/pocketpads/samples/"), "",
                 "audio: %s" % ("off" if e.dev is None else "ok"),
                 "dropouts: %d" % e.underruns, "peak load: %.1f ms" % e.max_render_ms]
         for i, s in enumerate(info):
-            self.text(s, 430, 56 + i * 19, "h", TEXT if i == 0 else mix(DIM, TEXT, 0.6))
+            self.text(s, 430, 56 + i * (19 + self.ex * 0.06), "m" if self.tall else "h", TEXT if i == 0 else mix(DIM, TEXT, 0.6))
         self.hints("up down choose   left right change   A confirm")
 
     def draw_browser(self):
         br = self.browser
-        self.box(60, 34, 520, 296, PANEL, ORANGE, 6, 2)
+        self.box(60, 34, 520, 296 + self.ex, PANEL, ORANGE, 6, 2)
         if br["dir"] is None or not self.root_of(br["dir"]):
             where = "choose a folder"
         else:
@@ -2982,7 +3120,7 @@ class App(Tablet):
         items = br["items"]
         if len([i for i in items if i[0] != "up"]) == 0:
             self.text("No WAV or MP3 files here yet.", 320, 190, "m", DIM, "c")
-        rows = 12
+        rows = self.list_rows()
         top = max(0, min(br["idx"] - rows // 2, len(items) - rows))
         for n, (kind, name) in enumerate(items[top:top + rows]):
             y = 66 + n * 20
@@ -2996,7 +3134,7 @@ class App(Tablet):
             if kind == "wav" and not name.lower().endswith(".wav"):
                 self.text(os.path.splitext(name)[1][1:].upper(), 562, y + 10, "s", ORANGE, "r")
         self.text("A choose   X hear   Y folder onto pads   START beat   R1 in the beat: %s   B cancel" % ("ON" if self.in_beat else "OFF"),
-                  320, 317, "h", mix(DIM, TEXT, 0.6), "c")
+                  320, 317 + self.ex, "h", mix(DIM, TEXT, 0.6), "c")
 
     # ------------------------------------------------------------ scripted testing
     def load_script(self):
@@ -3007,6 +3145,19 @@ class App(Tablet):
             return [ln.split() for ln in f if ln.strip() and not ln.startswith("#")]
 
     def run_script(self):
+        # Live control, for setting up a recording or a demonstration from a computer: lines written to
+        # remote.txt in the data folder are run as script commands, and the file is removed.
+        now = time.time()
+        if now >= self.remote_at:
+            self.remote_at = now + 0.4
+            path = os.path.join(DATA_DIR, "remote.txt")
+            if os.path.exists(path):
+                try:
+                    with open(path) as f:
+                        self.script += [ln.split() for ln in f if ln.strip() and not ln.startswith("#")]
+                    os.remove(path)
+                except OSError:
+                    pass
         while self.script and time.time() >= self.script_wait:
             cmd = self.script.pop(0)
             if cmd[0] == "press":
@@ -3027,6 +3178,23 @@ class App(Tablet):
                 self.midi.events.append((cmd[1],) + tuple(int(x) for x in cmd[2:]))
             elif cmd[0] == "quit":
                 self.running = False
+            elif cmd[0] == "page" and cmd[1] in PAGES:              # page BEAT
+                self.page = PAGES.index(cmd[1])
+            elif cmd[0] == "open":                                  # open 3: load project slot 3, unsaved changes are dropped
+                self.eng.stop()
+                self.slot = min(SLOTS, max(1, int(cmd[1])))
+                if self.load_project(quiet=True):
+                    self.loaded = self.slot
+            elif cmd[0] == "tempo":
+                self.eng.bpm = float(min(187, max(60, float(cmd[1]))))
+            elif cmd[0] == "pattern" and cmd[1] in PAT_NAMES:
+                self.eng.select_pattern(PAT_NAMES.index(cmd[1]))
+            elif cmd[0] == "play":
+                self.eng.play()
+            elif cmd[0] == "stop":
+                self.eng.stop()
+            elif cmd[0] == "say":
+                self.say(" ".join(cmd[1:])[:60], 3)
 
     # ------------------------------------------------------------ MIDI
     # What a knob can change: name -> (pad or engine, attribute, lowest value, highest value, re-render the pad?)
@@ -3142,11 +3310,12 @@ class App(Tablet):
         kn = self.knobs
         n = self.knob_rows()
         kn["row"] = min(kn["row"], n - 1)
-        self.box(60, 34, 520, 296, PANEL, ORANGE, 6, 2)
+        self.box(60, 34, 520, 296 + self.ex, PANEL, ORANGE, 6, 2)
         self.text("MIDI KNOBS", 74, 50, "m", ORANGE)
         self.text(self.clip(", ".join(self.midi_names()), 34) or "no controller connected", 566, 50, "m", DIM, "r")
-        top = max(0, min(kn["row"] - 5, n - 10))
-        for i in range(top, min(n, top + 10)):
+        rows = self.list_rows() - 2
+        top = max(0, min(kn["row"] - rows // 2, n - rows))
+        for i in range(top, min(n, top + rows)):
             y = 64 + (i - top) * 20
             on = i == kn["row"]
             if on:
@@ -3158,10 +3327,10 @@ class App(Tablet):
             if spec:
                 self.text("selected pad" if spec[0] == "pad" else "whole mix", 330, y + 10, "h", DIM)
             self.text("CC %d" % self.knob_ccs[i] if i < len(self.knob_ccs) else "turn it to add it", 564, y + 10, "h", DIM, "r")
-        self.text("LAST RECEIVED:  %s" % (self.midi_last or "nothing yet"), 320, 280, "h", TEXT, "c")
+        self.text("LAST RECEIVED:  %s" % (self.midi_last or "nothing yet"), 320, 280 + self.ex, "h", TEXT, "c")
         hint = ("tap a knob, tap it again to change it   -   tap here to put all back   -   tap outside when done" if self.tablet
                 else "left right change   turn a knob to find it   X all back to default   B done")
-        self.text(hint, 320, 317, "h", mix(DIM, TEXT, 0.6), "c")
+        self.text(hint, 320, 317 + self.ex, "h", mix(DIM, TEXT, 0.6), "c")
 
     def tick_midi(self):
         """Feed the MIDI port what it needs for clock, and act on what controllers sent."""

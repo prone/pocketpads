@@ -1,0 +1,7 @@
+{
+"label":"PocketPads",
+"icon":"",
+"icontop":"icon.png",
+"launch":"launch.sh",
+"description":"Sample sequencer and sampler"
+}
